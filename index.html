@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Cumulative revenue plan</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 24px;
+      background: #f5f5f5;
+      color: #222;
+    }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    p { margin: 4px 0 12px 0; font-size: 14px; }
+    .card {
+      background: #fff;
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.06);
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+    label { font-weight: 500; margin-right: 6px; }
+    input[type="number"] {
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+      font-size: 14px;
+    }
+    .stat { font-size: 14px; }
+    .stat strong { font-weight: 600; }
+    canvas { max-height: 420px; }
+    button {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: none;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+      background: #2563eb;
+      color: #fff;
+    }
+
+    /* Gap text styling */
+    .gap-text {
+      font-size: 16px;
+      font-weight: 700;
+      display: inline-block;
+      margin-top: 2px;
+    }
+    .gap-positive { color: #16a34a; } /* green */
+    .gap-negative { color: #dc2626; } /* red */
+    .gap-neutral  { color: #374151; } /* gray-ish */
+  </style>
+</head>
+
+<body>
+  <div class="card">
+    <h1>Cumulative revenue plan</h1>
+
+    <!-- TARGET INPUT (MILLIONS) -->
+    <div class="controls">
+      <div>
+        <label for="target-input">Target revenue (million USD):</label>
+        <input id="target-input" type="number" step="0.1" value="24.6" />
+        <button id="apply-target">Apply target</button>
+      </div>
+    </div>
+
+    <p class="stat">
+      Baseline daily revenue target:
+      <strong id="daily-target"></strong> USD
+    </p>
+
+    <!-- CURRENT INPUT (MILLIONS) -->
+    <div class="controls">
+      <div>
+        <label for="current-revenue-input">Current cumulative revenue (million USD):</label>
+        <input id="current-revenue-input" type="number" step="0.1" placeholder="e.g. 21.3" />
+        <button id="gap-button">Compute gap</button>
+      </div>
+
+      <div class="stat">
+        Today in plan: <strong id="today-label"></strong><br />
+        Planned cumulative today: <strong id="planned-today"></strong><br />
+        Gap vs plan:
+        <strong id="gap-vs-plan" class="gap-text gap-neutral"></strong><br />
+        Required daily revenue from tomorrow:
+        <strong id="required-daily"></strong>
+      </div>
+    </div>
+
+    <canvas id="revenueChart"></canvas>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    // -------------------------------
+    // INITIAL CONFIG
+    // -------------------------------
+    let totalRevenue = 24.6 * 1_000_000;
+    const totalDays = 365;
+    const startDate = new Date(2025, 6, 1);
+    const endDate = new Date(2026, 5, 30);
+
+    let labels = [];
+    let cumulativePlan = [];
+    let dailyTarget = 0;
+
+    const todayISO = new Date().toISOString().slice(0, 10);
+    let todayIndex = -1;
+
+    let gapInfo = null;
+
+    const dailyTargetEl = document.getElementById("daily-target");
+    const todayLabelEl = document.getElementById("today-label");
+    const plannedTodayEl = document.getElementById("planned-today");
+    const gapVsPlanEl = document.getElementById("gap-vs-plan");
+    const requiredDailyEl = document.getElementById("required-daily");
+    const currentRevenueInput = document.getElementById("current-revenue-input");
+
+    function formatCurrencyInt(value) {
+      return Math.round(value).toLocaleString("en-US");
+    }
+
+    // -------------------------------
+    // REBUILD PLAN WHEN TARGET CHANGES
+    // -------------------------------
+    function recomputePlan() {
+      dailyTarget = Math.round(totalRevenue / totalDays);
+      labels = [];
+      cumulativePlan = [];
+
+      for (let i = 0; i < totalDays; i++) {
+        const d = new Date(startDate);
+        d.setDate(startDate.getDate() + i);
+        const iso = d.toISOString().slice(0, 10);
+        labels.push(iso);
+        cumulativePlan.push(Math.round(dailyTarget * (i + 1)));
+      }
+
+      todayIndex = labels.indexOf(todayISO);
+      dailyTargetEl.textContent = formatCurrencyInt(dailyTarget);
+    }
+
+    // -------------------------------
+    // INIT TODAY STATUS
+    // -------------------------------
+    function initTodayInfo() {
+      gapVsPlanEl.classList.remove("gap-positive", "gap-negative", "gap-neutral");
+      gapVsPlanEl.classList.add("gap-neutral");
+
+      if (todayIndex === -1) {
+        todayLabelEl.textContent = "outside range";
+        plannedTodayEl.textContent = "-";
+        gapVsPlanEl.textContent = "-";
+        requiredDailyEl.textContent = "-";
+        return;
+      }
+      todayLabelEl.textContent = todayISO;
+      plannedTodayEl.textContent = formatCurrencyInt(cumulativePlan[todayIndex]);
+      gapVsPlanEl.textContent = "-";
+      requiredDailyEl.textContent = "-";
+    }
+
+    // -------------------------------
+    // GAP LINE PLUGIN
+    // -------------------------------
+    const gapPlugin = {
+      id: "gapPlugin",
+      afterDraw(chart) {
+        if (!gapInfo) return;
+        const { index, plan, actual, color } = gapInfo;
+
+        const xScale = chart.scales.x;
+        const yScale = chart.scales.y;
+
+        const x = xScale.getPixelForValue(labels[index]);
+        const yPlan = yScale.getPixelForValue(plan);
+        const yActual = yScale.getPixelForValue(actual);
+
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x, yPlan);
+        ctx.lineTo(x, yActual);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    // -------------------------------
+    // COMPUTE GAP + REQUIRED DAILY
+    // -------------------------------
+    function computeGap() {
+      if (todayIndex === -1) {
+        gapVsPlanEl.classList.remove("gap-positive", "gap-negative", "gap-neutral");
+        gapVsPlanEl.classList.add("gap-neutral");
+        gapVsPlanEl.textContent = "-";
+        requiredDailyEl.textContent = "-";
+        return;
+      }
+
+      const plan = cumulativePlan[todayIndex];
+      const inputMillions = parseFloat(currentRevenueInput.value);
+      if (isNaN(inputMillions)) {
+        gapVsPlanEl.classList.remove("gap-positive", "gap-negative", "gap-neutral");
+        gapVsPlanEl.classList.add("gap-neutral");
+        gapVsPlanEl.textContent = "enter a valid number";
+        requiredDailyEl.textContent = "-";
+        return;
+      }
+
+      const actual = Math.round(inputMillions * 1_000_000);
+      const diff = actual - plan;
+      const absDiff = Math.abs(diff);
+
+      gapVsPlanEl.classList.remove("gap-positive", "gap-negative", "gap-neutral");
+
+      // GAP WITH USD LABEL + ARROWS + COLORS
+      if (diff > 0) {
+        gapVsPlanEl.classList.add("gap-positive");
+        gapVsPlanEl.textContent = `▲ ${formatCurrencyInt(absDiff)} USD ahead`;
+      } else if (diff < 0) {
+        gapVsPlanEl.classList.add("gap-negative");
+        gapVsPlanEl.textContent = `▼ ${formatCurrencyInt(absDiff)} USD behind`;
+      } else {
+        gapVsPlanEl.classList.add("gap-neutral");
+        gapVsPlanEl.textContent = "● on track (0 USD gap)";
+      }
+
+      // REQUIRED DAILY
+      const remainingDays = totalDays - (todayIndex + 1);
+      if (remainingDays <= 0) {
+        requiredDailyEl.textContent = "-";
+      } else {
+        const remainingNeeded = totalRevenue - actual;
+        if (remainingNeeded <= 0) {
+          requiredDailyEl.textContent = "target met";
+        } else {
+          const req = Math.round(remainingNeeded / remainingDays);
+          const incPct = Math.round((req - dailyTarget) / dailyTarget * 100);
+          const sign = incPct >= 0 ? "+" : "";
+          requiredDailyEl.textContent =
+            `${formatCurrencyInt(req)} USD/day (${sign}${incPct}% vs baseline)`;
+        }
+      }
+
+      // Update chart marker + gap line
+      gapInfo = {
+        index: todayIndex,
+        plan,
+        actual,
+        color: diff >= 0 ? "#16a34a" : "#dc2626"
+      };
+
+      const actualData = new Array(totalDays).fill(null);
+      actualData[todayIndex] = actual;
+      revenueChart.data.datasets[1].data = actualData;
+
+      revenueChart.update();
+    }
+
+    // -------------------------------
+    // INITIAL BUILD
+    // -------------------------------
+    recomputePlan();
+    initTodayInfo();
+
+    let revenueChart = new Chart(
+      document.getElementById("revenueChart").getContext("2d"),
+      {
+        type: "line",
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: "Projected",
+              data: cumulativePlan,
+              borderWidth: 2,
+              borderColor: "#2563eb",
+              pointRadius: 0,
+              tension: 0.15
+            },
+            {
+              label: "Current",
+              data: new Array(totalDays).fill(null),
+              showLine: false,
+              pointRadius: 4,
+              pointBackgroundColor: "#111827",
+              pointBorderColor: "#111827"
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: {
+              labels: {
+                usePointStyle: true,
+                pointStyle: "circle",
+                boxWidth: 10,
+                font: { size: 12 }
+              }
+            },
+            tooltip: {
+              callbacks: {
+                label: ctx =>
+                  ctx.parsed.y ? formatCurrencyInt(ctx.parsed.y) + " USD" : ""
+              }
+            }
+          },
+          scales: {
+            x: {
+              title: { display: true, text: "Date" },
+              ticks: { maxTicksLimit: 12 }
+            },
+            y: {
+              title: { display: true, text: "Cumulative revenue (USD)" },
+              ticks: {
+                callback: val => {
+                  if (val >= 1_000_000) return Math.round(val / 1_000_000) + "M";
+                  if (val >= 1_000) return Math.round(val / 1_000) + "k";
+                  return val;
+                }
+              }
+            }
+          }
+        },
+        plugins: [gapPlugin]
+      }
+    );
+
+    // -------------------------------
+    // TARGET INPUT (MILLIONS)
+    // -------------------------------
+    document.getElementById("apply-target").addEventListener("click", () => {
+      const newTargetMillions = parseFloat(document.getElementById("target-input").value);
+      if (!isNaN(newTargetMillions) && newTargetMillions > 0) {
+        totalRevenue = Math.round(newTargetMillions * 1_000_000);
+
+        recomputePlan();
+        initTodayInfo();
+
+        revenueChart.data.labels = labels;
+        revenueChart.data.datasets[0].data = cumulativePlan;
+        revenueChart.data.datasets[1].data = new Array(totalDays).fill(null);
+        gapInfo = null;
+
+        revenueChart.update();
+      }
+    });
+
+    document.getElementById("target-input").addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        document.getElementById("apply-target").click();
+      }
+    });
+
+    // -------------------------------
+    // CURRENT INPUT (MILLIONS)
+    // -------------------------------
+    document.getElementById("gap-button").addEventListener("click", computeGap);
+    currentRevenueInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") computeGap();
+    });
+  </script>
+
+</body>
+</html>
